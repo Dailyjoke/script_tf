@@ -1,0 +1,17 @@
+/PROG SAMPLE_PR_V11
+/ATTR
+DEFAULT_GROUP = 1,*,*,*,*;
+/MN
+PR[1]=P[1]
+PR[1,3]=PR[1,3]+50
+L PR[1] 200mm/sec FINE
+PR[2]=P[2]
+PR[2,3]=PR[2,3]-10
+J PR[2] 50% FINE
+PR[3,3]=100
+L PR[3] 200mm/sec FINE
+/POS
+P[1]{ GP1: UF:0, UT:1, CONFIG:'N U T, 0, 0, 0', X=500 mm, Y=0 mm, Z=300 mm, W=0 deg, P=0 deg, R=0 deg };
+P[2]{ GP1: UF:0, UT:1, J1=0 deg, J2=0 deg, J3=25 deg, J4=0 deg, J5=0 deg, J6=0 deg };
+P[3]{ GP1: UF:0, UT:1, CONFIG:'N U T, 0, 0, 0', X=10 mm, Y=0 mm, Z=0 mm, W=0 deg, P=0 deg, R=0 deg };
+/END

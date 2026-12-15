@@ -1,0 +1,20 @@
+brand: YASKAWA
+description: "Yaskawa INFORM / YRC1000 (input: RB1 BASE Cartesian; output: TIMER and comments)"
+file_extensions: [".jbi"]
+detection_priority: 10  # /JOB is more specific than generic command heuristics.
+coordinate_system: cartesian
+units:
+  linear: mm
+  angular: deg
+  velocity_linear: null  # V requires a per-file declaration. VJ is percent.
+  time: ms  # Parser normalizes INFORM seconds to IR milliseconds.
+commands:
+  move_joint:
+    ir_action: move_joint
+    pattern: MOVJ
+  move_linear:
+    ir_action: move_linear
+    pattern: MOVL
+  wait_time:
+    ir_action: wait_time
+    pattern: TIMER

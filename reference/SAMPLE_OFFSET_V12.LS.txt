@@ -1,0 +1,45 @@
+/PROG SAMPLE_OFFSET_V12
+/ATTR
+OWNER       = MNEDITOR;
+COMMENT     = "v1.2 Offs vs RelTool 90-deg Orthogonal, Joint PR, and Rotation Guard";
+/MN
+   1:  UTOOL_NUM=1 ;
+   2:  UFRAME_NUM=0 ;
+   3:  ! 初始化 Cartesian 偏移量 PR[1] = (10, 0, 0, 0, 0, 0) ;
+   4:  PR[1]=P[2] ;
+   5:  ! 案例 1: 工件座標 X 軸 +10mm 偏移 -> 應轉為 Offs(p1, pr1.trans.x, pr1.trans.y, pr1.trans.z) ;
+   6:L P[1] 200mm/sec FINE Offset,PR[1] ;
+   7:  ! 案例 2: 工具座標 X 軸 +10mm 偏移 (P[1] 工具已相對工件轉 90 度) -> 應轉為 RelTool(p1, pr1.trans.x, pr1.trans.y, pr1.trans.z) ;
+   8:L P[1] 200mm/sec FINE Tool_Offset,PR[1] ;
+   9:  ! 案例 3 (反例): Joint 型別 PR[2] 誤用於 Offset -> 必須阻斷轉換並標記錯誤 ;
+  10:  PR[2]=P[3] ;
+  11:L P[1] 200mm/sec FINE Offset,PR[2] ;
+  12:  ! 案例 4 (旋轉保護): 含非零旋轉分量 PR[4] = (0, 0, 0, 0, 0, 15) -> 驗收「不亂轉」，阻斷並標記待確認 ;
+  13:  PR[4]=P[4] ;
+  14:L P[1] 200mm/sec FINE Tool_Offset,PR[4] ;
+/POS
+P[1]{
+   GP1:
+	UF : 0, UT : 1,	CONFIG : 'N U T, 0, 0, 0',
+	X =   500.000  mm,	Y =     0.000  mm,	Z =   300.000  mm,
+	W =  -180.000 deg,	P =     0.000 deg,	R =    90.000 deg
+};
+P[2]{
+   GP1:
+	UF : 0, UT : 1,	CONFIG : 'N U T, 0, 0, 0',
+	X =    10.000  mm,	Y =     0.000  mm,	Z =     0.000  mm,
+	W =     0.000 deg,	P =     0.000 deg,	R =     0.000 deg
+};
+P[3]{
+   GP1:
+	UF : 0, UT : 1,
+	J1=     0.000 deg,	J2=     0.000 deg,	J3=     0.000 deg,
+	J4=     0.000 deg,	J5=     0.000 deg,	J6=     0.000 deg
+};
+P[4]{
+   GP1:
+	UF : 0, UT : 1,	CONFIG : 'N U T, 0, 0, 0',
+	X =     0.000  mm,	Y =     0.000  mm,	Z =     0.000  mm,
+	W =     0.000 deg,	P =     0.000 deg,	R =    15.000 deg
+};
+/END

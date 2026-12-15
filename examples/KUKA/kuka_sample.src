@@ -1,0 +1,29 @@
+&ACCESS RVP
+&REL 1
+DEF sample_move( )
+  ;FOLD DECLARATIONS
+  ;FOLD BASISTECH DECL
+  ;ENDFOLD (BASISTECH DECL)
+  ;ENDFOLD (DECLARATIONS)
+
+  ;FOLD INITIALIZATION
+  BAS (#INITMOV, 0 )
+  ;ENDFOLD (INITIALIZATION)
+
+  ;FOLD PTP HOME  
+  PTP XHOME Vel=100 % DEFAULT
+  ;ENDFOLD
+
+  ;Move to point P1 set in dat file
+  PTP XP1 Vel=50 % PDAT1 Tool[1] Base[0]
+
+  ;Linear move to point P2
+  LIN XP2 Vel=2.0 m/s LDAT1 Tool[1] Base[0]
+
+  ;Wait for 1 second
+  WAIT SEC 1.0
+
+  ;Return to Home position
+  PTP XHOME Vel=100 % DEFAULT
+
+END

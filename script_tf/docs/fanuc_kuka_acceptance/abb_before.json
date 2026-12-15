@@ -1,0 +1,38 @@
+[
+  {
+    "source": "examples/fanuc_sample.ls",
+    "source_sha256": "6dc6ac2c1fcc1e2afc4bf41fa55dfd5188c768aa503105bc016f11dae58578cf",
+    "code_sha256": "5d365232d2983db5f35291b0379e80b66a9dd94af932a29944693c9d36e617d3",
+    "report_sha256": "0b2b9012871389b70473f4f0354b5972df256c539589601e04d064fa04569b08"
+  },
+  {
+    "source": "examples/SAMPLE_POS_CHECK.ls",
+    "source_sha256": "50b235d0ebd1458c46fe71b0cea7fcba945d019e456772395a1bbd17b3633e93",
+    "code_sha256": "71a15ffec733790595ad371adc3a807e1460927614a35e94731d790da2fbefdd",
+    "report_sha256": "442524ce1ebb1292afc291cdacbc514383939c2f178a7c2d212e1ec80b749196"
+  },
+  {
+    "source": "examples/SAMPLE_PR_V11.ls",
+    "source_sha256": "68f29bbe5073a789c732557af470d6d75537af0a4ea988e9dd27c1682a4e63ec",
+    "code_sha256": "835b29823350aa68bb6f959c577687d9e435a8a4f21c87b25ecf32d9a60ba203",
+    "report_sha256": "758fd07a299b77382bae62295576cae0c227dc45e14a75ce4198f5c87d8f258e"
+  },
+  {
+    "source": "reference/SAMPLE_OFFSET_V12.LS.txt",
+    "source_sha256": "5172355695a0eea0118f38675082ed93a1faf0c0a98320fbca62be92d143b4d2",
+    "code_sha256": "a55c1554d3a22c8287a5e41f30e656c5ef8084297b9910904f543f23d1d25bbe",
+    "report_sha256": "6852977e63a935615f267e737997572d3293235915da2b70b479b83ef050d913"
+  },
+  {
+    "source": "script_tf/docs/fanuc_abb_acceptance/v11_008_SYNTHETIC.source.txt",
+    "source_sha256": "c7912150b823b20d6a5d772742c4f86abdc5eaf3ba0e3d7c3175a40f32eebacc",
+    "code_sha256": "e6764daef267aef9e8acaaaf0a198342e59c9da6a5ffb9d4811b382c58d01cea",
+    "report_sha256": "ca9f47f2a6ba8d0c19d7afec9f89f6c606f6d5e116663660fce6b25f51e1ac0e"
+  },
+  {
+    "source": "script_tf/docs/fanuc_abb_acceptance/v13_011_SYNTHETIC.source.txt",
+    "source_sha256": "38f7f5fa4916e5e9cb715e3cbe9256609caba1f1db52aad402e3c77c892009c8",
+    "code_sha256": "4501891b6f82668256d8c17cf31568bdb63f8e7a9cab7f648ab345f87f4381f2",
+    "report_sha256": "5c08d3a328f5363512eb72c3e6ba003442f9da3e3591ed02b880d9cf0ce7b785"
+  }
+]
