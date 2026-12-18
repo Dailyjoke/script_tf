@@ -1,0 +1,22 @@
+{
+  "examples/fanuc_sample.ls": {
+    "code_sha256": "1a8f903090ae4a648986e26bc6dbc717cb1a0677461416532b0df24e8c85cf64",
+    "report_sha256": "1b375e17ef056c975cb8ec558cc5d6f3cad73d9f6b341d34ae1b23f73a7b1f43"
+  },
+  "examples/SAMPLE_POS_CHECK.ls": {
+    "code_sha256": "5a17cff6ae23fa73e6684f28e704f52e94f4b853e4876b021659791da2ab0970",
+    "report_sha256": "7675882ab2fcf5a816525bb2d103e9e6fea5e401dc95cd5d380149a770bd43bb"
+  },
+  "examples/SAMPLE_PR_V11.ls": {
+    "code_sha256": "d52e8f9fcd4923664386a70d0a0c49c24b876744c929b548f3e25a50cf38f3cf",
+    "report_sha256": "03ce32aaec99ed1ab8b731e79cadcfe948ca4a0ed3db58926cb03c69724fef41"
+  },
+  "reference/SAMPLE_OFFSET_V12.LS.txt": {
+    "code_sha256": "68aa56ec90e68f6f724efda5aa960c970b61f4c33cede928754f1ad088c4ad87",
+    "report_sha256": "a04be05d136894770df489bd1e11636f10cccb44c21658814f39c5674a447811"
+  },
+  "script_tf/docs/fanuc_abb_acceptance/v11_008_SYNTHETIC.source.txt": {
+    "code_sha256": "1ffade3a076668c73f101b8b86ee2b297bd368d6a78d28a9bb822fb192c8f59a",
+    "report_sha256": "ba5c98e0414062aeedbfd4000003a0dc47bfb91c97bd2e446f7cc8b5890b2ff5"
+  }
+}

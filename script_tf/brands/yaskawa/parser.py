@@ -5,8 +5,14 @@ import json
 import math
 import re
 
-from core.ir import BlendMode, CartesianPose, CommentAction, IRProgram, MotionType, MoveAction, Position, SourceMotionContext, WaitTimeAction
+from core.ir import (BlendMode, CartesianPose, CommentAction, IRProgram, MotionType,
+                     MoveAction, Position, RawAction, SourceMotionContext, TeachingType, WaitTimeAction)
 from core.parser_base import BrandParser
+from core.ir import SetIOAction, WaitIOAction
+from core.wait_timeout import yaskawa_wait
+from core.termination import annotate
+from brands.yaskawa.frames import collect as collect_frames
+from brands.yaskawa.arc import parse_group
 from core.yaskawa_speed import source_mm_s, validate_v_unit
 
 NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
@@ -24,6 +30,7 @@ class YaskawaParser(BrandParser):
         section = "start"
         headers = {}
         context = {}
+        context_lines = {}
         point_info = {}
         instructions = []
         count = None
@@ -71,13 +78,30 @@ class YaskawaParser(BrandParser):
                         count = (counts[0], line_no)
                     elif key == "TOOL" and re.fullmatch(r"\d+", value) and 0 <= int(value) <= 63:
                         context["tool"] = value
-                    elif key == "POSTYPE" and value == "BASE":
+                        context_lines["tool"] = line_no
+                    elif key == "POSTYPE" and value in {"BASE", "PULSE"}:
+                        # HW1483390 §4.1.3: TOOL is independent of the data
+                        # representation. Never carry Cartesian RCONF into PULSE.
+                        for field in ("format", "rconf"):
+                            context.pop(field, None)
+                            context_lines.pop(field, None)
                         context["postype"] = value
-                    elif key == "RECTAN" and not value:
-                        context["format"] = "RECTAN"
+                        context_lines["postype"] = line_no
+                    elif key in {"RECTAN", "PULSE"} and not value:
+                        if key == "RECTAN" and context.get("postype") == "PULSE":
+                            fail(context_lines["postype"], f"POSTYPE PULSE conflicts with RECTAN at L{line_no}")
+                        if key == "PULSE" and context.get("postype") != "PULSE":
+                            fail(line_no, "PULSE requires POSTYPE PULSE")
+                        context["format"] = key
+                        context_lines["format"] = line_no
                     elif key == "RCONF":
-                        numbers(value, line_no, 24, True)
+                        if context.get("postype") == "PULSE":
+                            fail(line_no, "RCONF cannot describe pulse data")
+                        # GP12 offline exports use eight fields. Do not expand
+                        # this compatibility form into the manual's 24 fields.
+                        numbers(value, line_no, 8 if value.count(",") == 7 else 24, True)
                         context["rconf"] = value
+                        context_lines["rconf"] = line_no
                     else:
                         fail(line_no, f"unsupported position header: {text}")
                     continue
@@ -90,7 +114,9 @@ class YaskawaParser(BrandParser):
                         pass
                     elif key == "DATE" and value:
                         pass
-                    elif key == "ATTR" and value.replace(" ", "") == "SC,RW":
+                    elif key == "COMM" and 0 < len(value) <= 32:
+                        pass
+                    elif key == "ATTR" and value.replace(" ", "") in {"SC,RW", "SC,RW,RJ"}:
                         pass
                     else:
                         fail(line_no, f"unsupported instruction header: {text}")
@@ -101,17 +127,24 @@ class YaskawaParser(BrandParser):
             if section == "pos":
                 match = re.fullmatch(r"(C\d{5})\s*=\s*(.+)", text)
                 if not match:
-                    fail(line_no, "only six-component Cxxxxx Cartesian points are supported")
+                    fail(line_no, "only six-component Cxxxxx points are supported")
                 name, value = match.groups()
                 if int(name[1:]) > 9997:
                     fail(line_no, "C point index exceeds 09997")
                 if name in program.positions:
                     fail(line_no, f"duplicate point {name}")
-                if set(context) != {"tool", "postype", "format", "rconf"}:
+                pulse = context.get("postype") == "PULSE"
+                if pulse:
+                    if "tool" not in context or context.get("format") != "PULSE":
+                        fail(line_no, "point requires TOOL, POSTYPE PULSE and PULSE")
+                elif set(context) != {"tool", "postype", "format", "rconf"}:
                     fail(line_no, "point requires TOOL, POSTYPE BASE, RECTAN and RCONF")
-                pose = numbers(value, line_no, 6)
-                program.positions[name] = Position(name=name, cartesian=CartesianPose(*pose))
-                point_info[name] = dict(context, source_line=line_no, source_text=raw)
+                values = numbers(value, line_no, 6, integer=pulse)
+                # JointPose is in degrees. Pulse counts must never populate it.
+                program.positions[name] = Position(name=name) if pulse else Position(
+                    name=name, cartesian=CartesianPose(*values), teaching_type=TeachingType.POSE)
+                point_info[name] = dict(context, rconf=context.get("rconf"), values=values,
+                                        header_lines=context_lines.copy(), source_line=line_no, source_text=raw)
                 continue
             if section == "inst":
                 if ended:
@@ -128,21 +161,61 @@ class YaskawaParser(BrandParser):
             fail(eof, "missing NPOS")
         if count[0] != len(program.positions):
             fail(count[1], "NPOS does not match declared points")
-        if "GROUP1" not in headers or "FRAME" not in headers:
-            fail(eof, "requires GROUP1 RB1 and FRAME BASE")
+        if "GROUP1" not in headers:
+            fail(eof, "requires GROUP1 RB1")
+        frame = program.metadata.get("yaskawa.frame")
+        relative = program.metadata.get("yaskawa.attr", "").replace(" ", "") == "SC,RW,RJ"
+        pulse_only = bool(point_info) and all(p["format"] == "PULSE" for p in point_info.values())
+        if frame is None and not (relative or pulse_only):
+            fail(eof, "requires FRAME BASE")
+        for point in point_info.values():
+            point["frame"] = frame
+            if frame is not None:
+                point["header_lines"]["frame"] = headers["FRAME"]
         if not instructions or instructions[0][2] != "NOP" or not ended:
             fail(eof, "requires initial NOP and final END")
 
-        for line_no, raw, text in instructions:
+        consumed = 0
+        for index, (line_no, raw, text) in enumerate(instructions):
+            if index < consumed:
+                continue
+            if re.match(r"MOVC\b", text):
+                program.add(parse_group(instructions,index,program,point_info,source_v_unit))
+                consumed = index+3
+                continue
             source = dict(source_line=line_no, source_text=raw)
             if text in {"NOP", "END"}:
                 continue
             if text.startswith("'"):
                 program.add(CommentAction(text=text[1:], **source))
                 continue
-            match = re.fullmatch(rf"(MOVJ|MOVL)\s+(C\d{{5}})\s+(VJ|V)=({NUMBER})", text)
+            if re.match(r"WAIT\s+IN#", text) and re.search(r"\sT\s*=", text):
+                following = next((n for n, _, cmd in instructions[index+1:] if not cmd.startswith("'")), None)
+                program.add(yaskawa_wait(text, line_no, raw, following))
+                continue
+            output = text.startswith("DOUT")
+            pattern = (r"DOUT\s+OT#\(([1-9]\d*)\)\s+(ON|OFF)" if output else
+                       r"WAIT\s+IN#\(([1-9]\d*)\)\s*=\s*(ON|OFF)")
+            io = re.fullmatch(pattern, text)
+            if io:
+                cls = SetIOAction if output else WaitIOAction
+                signal = "OT" if output else "IN"
+                program.add(cls(port=int(io[1]), source_signal=f"{signal}#({io[1]})",
+                                value=io[2]=="ON", **source))
+                continue
+            # Recognize only the observed forms, retaining all writes as
+            # unsupported operations. Do not evaluate position variables.
+            if re.fullmatch(r"SETE\s+P\d{5}\s+\([1-6]\)\s+[+-]?\d+", text):
+                program.add(RawAction(raw_text=text, warning="SETE 位置變數寫入待核對，未推算校正值", **source))
+                continue
+            write = re.fullmatch(r"SETTOOL\s+TL#\((\d+)\)\s+(P\d{5})", text)
+            if write:
+                program.add(RawAction(raw_text=text, warning=(
+                    f"SETTOOL 工具槽位 {write[1]} 寫入 {write[2]}，選配與校正待確認，未套用"), **source))
+                continue
+            match = re.fullmatch(rf"(MOVJ|MOVL)\s+(C\d{{5}})\s+(VJ|V)=({NUMBER})(?:\s+(PL=[0-8]))?", text)
             if match:
-                command, name, speed_kind, speed_text = match.groups()
+                command, name, speed_kind, speed_text, blend = match.groups()
                 if name not in program.positions:
                     fail(line_no, f"missing point {name}")
                 speed = float(speed_text)
@@ -154,9 +227,9 @@ class YaskawaParser(BrandParser):
                 source_context = SourceMotionContext(
                     brand="YASKAWA", coordinate_system=native["postype"],
                     representation=native["format"], tool=native["tool"],
-                    configuration=native["rconf"], group=program.metadata["yaskawa.group1"],
-                    frame=program.metadata["yaskawa.frame"],
-                    speed_text=f"{speed_kind}={speed_text}", blend=None,
+                    configuration=native["rconf"] or "不適用（PULSE）", group=program.metadata["yaskawa.group1"],
+                    frame=frame or "未指定",
+                    speed_text=f"{speed_kind}={speed_text}", blend=blend,
                 )
                 program.add(MoveAction(target=program.positions[name],
                     motion_type=MotionType.JOINT if command == "MOVJ" else MotionType.LINEAR,
@@ -174,4 +247,6 @@ class YaskawaParser(BrandParser):
             fail(line_no, f"unsupported instruction or modifier: {text}")
         program.metadata["yaskawa.points"] = json.dumps(point_info, ensure_ascii=False)
         program.metadata["yaskawa.source"] = script
+        annotate(program, script, "YASKAWA")
+        collect_frames(program, script, point_info)
         return program

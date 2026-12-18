@@ -56,15 +56,16 @@ def test_fanuc_to_kuka_does_not_truncate_fractional_linear_speed():
     r = BrandRegistry()
     r.load_all()
     result = Converter(r).convert("L P[2] 500mm/sec FINE", "FANUC", "KUKA")
-    assert "Vel=0.5 m/s" in result.target_script
-    assert "Vel=0 m/s" not in result.target_script
+    assert result.is_preview and "$VEL.CP = 0.50 ; 500 mm/s → 0.50 m/s" in result.target_script
+    assert result.ir_program.actions[0].velocity == 500
 
 
 def test_fractional_joint_percentage_is_preserved():
     r = BrandRegistry()
     r.load_all()
     result = Converter(r).convert("J P[2] 12.5% FINE", "FANUC", "KUKA")
-    assert "Vel=12.5%" in result.target_script
+    assert result.is_preview and "來源 12.5% FINE" in result.target_script
+    assert result.ir_program.actions[0].velocity_percent == 12.5
 
 
 @pytest.mark.parametrize("source", list(SAMPLES))

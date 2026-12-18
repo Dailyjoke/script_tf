@@ -11,6 +11,7 @@ from core.code_preview import DraftOperation, InstructionPreview, TargetCodePrev
 from core.fanuc_source import NUM, classify_instruction, parse_positions, source_rows
 from core.fanuc_pr_analysis import analyze_pr, pr_type
 from core.preview import MissingMapping
+from core.io_draft import resolve_io
 
 
 def linear_speed(speed):
@@ -73,7 +74,7 @@ def _offset_frames(line, point_key, offset_key, modifier, speed, blend):
     return '\n'.join(rows)
 
 
-def build_fanuc_kuka_draft(script, fallback='MAIN'):
+def build_fanuc_kuka_draft(script, fallback='MAIN', *, io_map=None, circles=None):
     rows, attrs = source_rows(script)
     points = parse_positions(script)
     parsed = [classify_instruction(text) for _, _, text in rows]
@@ -98,6 +99,14 @@ def build_fanuc_kuka_draft(script, fallback='MAIN'):
         grouped.setdefault((field, description), []).append(line)
 
     for index, ((line, raw, text), (kind, g)) in enumerate(zip(rows, parsed)):
+        if circles and line in circles:
+            if item := circles[line]:
+                instructions.append(item)
+                ops.append(item.operation)
+                body.extend(item.code.splitlines())
+                for reason in item.missing:
+                    require("TODO_ARC", reason, line)
+            continue
         if kind == 'comment':
             body.append('; ' + g[0])
             continue
@@ -151,6 +160,8 @@ def build_fanuc_kuka_draft(script, fallback='MAIN'):
                         missing('TODO_START_CONFIGURATION', '首運動組態未核對；不新增起始運動')
                     if blend.startswith('CNT'):
                         missing('TODO_APPROXIMATION', f'保留來源 {blend}，不猜目標逼近參數')
+                    else:
+                        missing('TODO_APPROXIMATION', '來源 FINE 精確停止意圖，目標停止策略待映射')
                     candidate = _offset_frames(line, key, offset_id, offset, speed, blend)
             elif (motion == 'L' and unit != 'mm/sec') or (motion == 'J' and unit != '%') or Decimal(speed) < 0 or (unit == '%' and Decimal(speed) > 100):
                 missing('TODO_UNSUPPORTED_SYNTAX', '來源運動速度語法／範圍未支援')
@@ -186,6 +197,8 @@ def build_fanuc_kuka_draft(script, fallback='MAIN'):
                     missing('TODO_PTP_SPEED', f'來源 {speed}% 保留，不設定 $VEL_AXIS[]')
                 if blend.startswith('CNT'):
                     missing('TODO_APPROXIMATION', f'來源 {blend}；PTP/LIN 與前後運動的混合銜接及預進待確認，不換算 $APO 參數')
+                else:
+                    missing('TODO_APPROXIMATION', '來源 FINE 精確停止意圖，目標停止策略待映射')
                 if not pr_errors and not any(reason.startswith('ERR_') for reason in reasons):
                     hints = f'來源 {speed}{unit} {blend}'
                     hints += '；精確停止意圖' if blend == 'FINE' else '；銜接待確認'
@@ -208,9 +221,11 @@ def build_fanuc_kuka_draft(script, fallback='MAIN'):
             direction = 'DO' if output else 'DI'
             signal, value = f'{direction}[{g[1]}]', g[2] == 'ON'
             state = 'TRUE' if value else 'FALSE'
-            candidate = (f'; $OUT[<{signal}映射>] = {state}' if output else
-                         f'; WAIT FOR $IN[<{signal}映射>] == {state}')
-            missing('TODO_IO_MAPPING', f'{signal} 接線與目標編號未確認；保留 {g[2]} 意圖')
+            address, issue = resolve_io(io_map, 'FANUC', 'KUKA', signal, output)
+            port = address or f'<{signal}映射>'
+            candidate = (f'; $OUT[{port}] = {state}' if output else
+                         f'; WAIT FOR $IN[{port}] == {state}')
+            missing('TODO_IO_VALIDATION' if address else 'TODO_IO_MAPPING', f'{signal} {issue}；保留 {g[2]} 意圖')
             missing('TODO_IO_TIMING', '一般 $OUT／WAIT 涉及預進停止；切換時序仍待驗證')
         elif kind == 'context':
             tool = g[0] == 'UTOOL_NUM'
@@ -262,6 +277,7 @@ def build_fanuc_kuka_draft(script, fallback='MAIN'):
         if candidate:
             body.extend(candidate.splitlines())
         op = DraftOperation(op_kind, line, raw, source_point=point, source_signal=signal,
+                            target_signal=address if kind == 'io' else None,
                             value=value, duration_ms=duration)
         ops.append(op)
         instructions.append(InstructionPreview(op, target, tuple(reasons),

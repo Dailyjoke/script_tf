@@ -64,7 +64,9 @@ def test_all_twenty_cross_brand_drafts_match_reviewed_spec(source, target, expec
     if fanuc_abb or fanuc_kuka or fanuc_yaskawa:
         assert [row for row in comments if row in source_comments] == source_comments
     else:
-        assert comments == source_comments
+        annotations = [row for row in comments if re.match(r'L\d+ TODO_APPROXIMATION ', row)]
+        assert all('待映射' in row for row in annotations)
+        assert [row for row in comments if row not in annotations] == source_comments
     code_rows = [row.strip() for row in rows if not row.lstrip().startswith(prefixes[target])]
     if fanuc_abb:
         # The later FANUC_to_ABB specification supersedes this table's

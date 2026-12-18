@@ -34,7 +34,8 @@ def test_kuka_missing_dat_and_taught_points_are_preview(registry, script):
     with pytest.raises(ValueError, match="No target code generated") as error:
         converter.convert(script, "KUKA", "FANUC")
     r = converter.code_preview(script, "KUKA", "FANUC")
-    assert all('<速度>' in row for row in r.code.splitlines())
+    assert all('<速度>' in row or row.startswith('! L') and 'TODO_APPROXIMATION' in row
+               for row in r.code.splitlines())
     report = str(error.value) + r.report()
     for line in range(1, len(script.splitlines()) + 1):
         assert f"L{line} " in report
@@ -66,6 +67,7 @@ def test_each_unmapped_ruby_feature_still_blocks(registry, script, reason):
     assert "L1 " in str(error.value)
 
 
-def test_fanuc_abb_route_does_not_gain_kuka_preview(registry):
+def test_fanuc_abb_route_has_its_own_stop_mapping_preview(registry):
     r = Converter(registry).convert("L P[2] 200mm/sec FINE", "FANUC", "ABB")
-    assert not r.is_preview
+    assert r.is_preview and not r.success
+    assert '<區域>' in r.target_script and 'C_DIS' not in r.target_script

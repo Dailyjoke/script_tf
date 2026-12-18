@@ -36,7 +36,7 @@ class TeachingType(Enum):
 class BlendMode(Enum):
     """過渡模式"""
     FINE = "fine"            # 精確定位（到點停止）
-    CONTINUOUS = "continuous" # 連續過渡（不停頓）
+    CONTINUOUS = "continuous" # 指定逼近意圖，實際是否連續仍取決於控制器和前後動作
     UNKNOWN = "unknown"      # 來源未宣告，不可套用目標預設值
 
 
@@ -78,10 +78,21 @@ class JointPose:
     joints: list[float] = field(default_factory=list)  # 各軸角度 (deg)
 
 
+@dataclass(frozen=True)
+class QuaternionPose:
+    """Native RAPID translation and quaternion, without Euler conversion."""
+    x: float
+    y: float
+    z: float
+    quaternion: tuple[float, float, float, float]
+    robconf: tuple[int, ...]
+    extax: tuple[float, ...]
+
+
 @dataclass
 class Position:
     """通用位置：可以是笛卡爾或關節座標，或具名點位"""
-    cartesian: Optional[CartesianPose] = None
+    cartesian: Optional[CartesianPose | QuaternionPose] = None
     joint: Optional[JointPose] = None
     name: Optional[str] = None  # 具名點位 (如 P[1], p1 等)
     teaching_type: TeachingType = TeachingType.UNKNOWN
@@ -100,6 +111,23 @@ class IRAction:
 
 
 @dataclass(frozen=True)
+class BlendParameter:
+    name: str
+    value: str
+    unit: str
+    line: int | None
+    origin: str = "source"
+
+
+@dataclass(frozen=True)
+class PathTermination:
+    raw: Optional[str]
+    line: int
+    motion: str
+    parameters: tuple[BlendParameter, ...] = ()
+
+
+@dataclass(frozen=True)
 class SourceMotionContext:
     """Native source semantics, not target motion parameters or mappings."""
     brand: str
@@ -112,6 +140,7 @@ class SourceMotionContext:
     speed_text: str
     blend: Optional[str] = None
     motion_data: Optional[str] = None
+    apo_data: tuple[BlendParameter, ...] = ()
 
 
 @dataclass
@@ -128,11 +157,27 @@ class MoveAction(IRAction):
     via_point: Optional[Position] = None
     source_motion_params: dict[str, str] = field(default_factory=dict)
     source_context: Optional[SourceMotionContext] = None
+    termination: Optional[PathTermination] = None
+
+
+@dataclass
+class ArcAction(MoveAction):
+    """A single native arc. The inherited target is the end point."""
+    motion_type: MotionType = field(default=MotionType.CIRCULAR, init=False)
+    blend_mode: BlendMode = BlendMode.UNKNOWN
+    start_point: Position = field(default_factory=Position)
+    source_lines: tuple[int, ...] = ()
+    point_lines: tuple[int, ...] = ()
+    point_types: tuple[str, ...] = ()
+    point_sources: tuple[str, ...] = ()
+    speed_line: Optional[int] = None
+    geometry: str = ""
 
 
 @dataclass
 class SetIOAction(IRAction):
     """設定 I/O 輸出"""
+    direction: IODirection = field(default=IODirection.OUTPUT, init=False)
     io_type: IOType = IOType.DIGITAL
     port: int = 0
     value: bool | float = False  # digital: bool, analog: float
@@ -165,11 +210,33 @@ class WaitNamedDigitalInputAction(IRAction):
 @dataclass
 class WaitIOAction(IRAction):
     """等待 I/O 輸入"""
+    direction: IODirection = field(default=IODirection.INPUT, init=False)
     io_type: IOType = IOType.DIGITAL
     port: int = 0
     value: bool | float = True
     timeout: Optional[float] = None  # ms, None = 無限等待
     source_signal: Optional[str] = None
+
+
+@dataclass
+class TimedWaitAction(IRAction):
+    """Source-only bounded wait. Never dispatch as a plain digital wait."""
+    source_signal: str = ""
+    direction: IODirection = field(default=IODirection.INPUT, init=False)
+    value: bool = True
+    raw_time: Optional[str] = None
+    unit: Optional[str] = None
+    timeout_ms: Optional[float] = None
+    timer_line: Optional[int] = None
+    behavior: str = "unresolved"
+    flag: Optional[str] = None
+    branch_target: Optional[str] = None
+    jumps: dict[int, str] = field(default_factory=dict)
+    jump_lines: dict[int, int] = field(default_factory=dict)
+    normal_line: Optional[int] = None
+    timeout_line: Optional[int] = None
+    evidence: dict[int, str] = field(default_factory=dict)
+    issues: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -231,6 +298,29 @@ class UnsupportedOffsetAction(RawAction):
 # ──────────────────────────────────────────────
 
 @dataclass
+class FramePose:
+    basis: str | None
+    representation: str
+    values: tuple[float, ...]
+    units: tuple[str, ...]
+
+
+@dataclass
+class FrameEvent:
+    """Source evidence only. A reference is not an effective transform."""
+    kind: str
+    line: int
+    raw: str
+    name: str
+    tool: str | None = None
+    frame: str | None = None
+    poses: tuple[FramePose, ...] = ()
+    attributes: dict = field(default_factory=dict)
+    diagnostic: str = ""
+    origin: str = "source"
+
+
+@dataclass
 class IRProgram:
     """完整的 IR 劇本"""
     name: str = ""
@@ -240,6 +330,7 @@ class IRProgram:
     positions: dict[str, Position] = field(default_factory=dict)
     # 元資料
     metadata: dict[str, str] = field(default_factory=dict)
+    frame_events: list[FrameEvent] = field(default_factory=list)
 
     def add(self, action: IRAction) -> None:
         self.actions.append(action)

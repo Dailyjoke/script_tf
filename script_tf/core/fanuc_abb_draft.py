@@ -8,6 +8,8 @@ import re
 
 from core.code_preview import DraftOperation, InstructionPreview, TargetCodePreview
 from core.preview import MissingMapping
+from core.io_draft import resolve_io
+from core.abb_speeddata import linear_speed
 from core.fanuc_pr_analysis import analyze_pr as _analyze, point_fact as _fact, pr_type as _pr_type
 from core.fanuc_source import (
     NUM, REF, NativePoint, parse_positions,
@@ -48,7 +50,7 @@ def _component_expression(text, register, component, field):
     return re.sub(r'R\[(\d+)\]', r'r\1', text)
 
 
-def build_fanuc_abb_draft(script, fallback='MAIN'):
+def build_fanuc_abb_draft(script, fallback='MAIN', *, io_map=None, circles=None, abb_speeddata=None):
     rows, attrs = _rows(script)
     parsed = [_classify(text) for _, _, text in rows]
     points = parse_positions(script)
@@ -88,6 +90,14 @@ def build_fanuc_abb_draft(script, fallback='MAIN'):
                 q = ','.join(f'{v:.8g}' for v in wpr_quaternion(*point.values[3:]))
                 declarations.append(f'! p{key} source OrientZYX(R,P,W)=[{q}]; TODO_CONFDATA')
     for index, ((line, raw, text), (kind, g)) in enumerate(zip(rows, parsed)):
+        if circles and line in circles:
+            if item := circles[line]:
+                instructions.append(item)
+                ops.append(item.operation)
+                body.extend(item.code.splitlines())
+                for reason in item.missing:
+                    grouped.setdefault("TODO_ARC "+reason, []).append(line)
+            continue
         reasons, candidate = [], None
         if kind == 'comment':
             body.append('! ' + g[0])
@@ -135,10 +145,17 @@ def build_fanuc_abb_draft(script, fallback='MAIN'):
                         reasons.append('TODO_OFFSET_FRAME')
                         func = 'RelTool' if offset == 'Tool_Offset' else 'Offs'
                         target = f'{func}({target},pr{offset_id}.trans.x,pr{offset_id}.trans.y,pr{offset_id}.trans.z)'
-            velocity = 'v' + speed if unit == 'mm/sec' and speed in {'5','10','20','30','40','50','60','80','100','150','200','300','400','500','600','800','1000','1500','2000','2500','3000','4000','5000','6000','7000'} else '<速度>'
-            zone = 'fine' if blend == 'FINE' else '<區域>'
-            if velocity == '<速度>' or zone == '<區域>':
+            velocity = '<速度>'
+            provenance = None
+            if motion == 'L' and unit == 'mm/sec':
+                resolved = linear_speed(speed, abb_speeddata)
+                velocity, provenance = resolved.operand, resolved.provenance
+                if resolved.issue:
+                    reasons.append(resolved.issue)
+            zone = '<區域>'
+            if not provenance:
                 reasons.append('TODO_SPEED_ZONE')
+            reasons.append(f'TODO_APPROXIMATION 來源 {blend}，目標區域待映射')
             reasons.extend(['TODO_TARGET_POS', 'TODO_CALIBRATION_DATA'])
             if typ == 'cartesian':
                 reasons.append('TODO_CONFDATA')
@@ -149,14 +166,22 @@ def build_fanuc_abb_draft(script, fallback='MAIN'):
                 frame = next(iter(frames)) if len(frames) == 1 else 'unknown'
                 wobj = '' if command == 'MoveAbsJ' else f'\\WObj:=wobj_UF{frame}_TODO'
                 candidate = f'{command} {target},{velocity},{zone},t_UT{tool}_TODO{wobj};'
+                if provenance:
+                    candidate += ' ! ' + provenance
             else:
                 candidate = None
         elif kind == 'wait' and float(g[0]) >= 0:
             candidate = f'WaitTime {g[0]};'
         elif kind == 'io':
             direction = 'DO' if g[0] == 'DO' else 'DI'
-            candidate = f'{"SetDO" if direction == "DO" else "WaitDI"} TODO_{direction}_{g[1]},{int(g[2] == "ON")};'
-            reasons.append('TODO_IO_MAPPING')
+            signal = f'{direction}[{g[1]}]'
+            address, issue = resolve_io(io_map, 'FANUC', 'ABB', signal, direction == 'DO')
+            port = address or f'TODO_{direction}_{g[1]}'
+            candidate = f'{"SetDO" if direction == "DO" else "WaitDI"} {port},{int(g[2] == "ON")};'
+            if io_map is None:
+                reasons.append('TODO_IO_MAPPING')
+            else:
+                reasons.append(('TODO_IO_VALIDATION ' if address else 'TODO_IO_MAPPING ') + issue)
         elif kind == 'context':
             candidate = f'! {text}; TODO_CALIBRATION_DATA'
             reasons.append('TODO_CALIBRATION_DATA')
@@ -202,6 +227,9 @@ def build_fanuc_abb_draft(script, fallback='MAIN'):
         op_kind = ('joint' if g[0] == 'J' else 'linear') if kind == 'move' else 'wait_time' if kind == 'wait' else kind
         op = DraftOperation(op_kind, line, raw, source_point=(g[1] + '[' + g[2] + ']') if kind == 'move' else None,
                             duration_ms=float(g[0]) * 1000 if kind == 'wait' else None)
+        if kind == 'io':
+            op = DraftOperation('set_output' if direction == 'DO' else 'wait_input', line, raw,
+                                source_signal=signal, value=g[2]=='ON', target_signal=address)
         ops.append(op)
         instructions.append(InstructionPreview(op, command if kind == 'move' else kind, tuple(reasons), None if kind == 'context' else code))
     # PR lifetime is unresolved, so these declarations stay non-executable.

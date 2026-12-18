@@ -19,12 +19,17 @@ from core.ir import (
     SetNamedDigitalOutputAction,
     WaitNamedDigitalInputAction,
     SetIOAction,
+    SetToolAction,
+    SetBaseAction,
     WaitIOAction,
     WaitTimeAction,
     CommentAction,
     CallAction,
 )
 from core.registry import BrandRegistry
+from core.wait_timeout import guard_timed_waits
+from core.arc import arc_note
+from core.ir import ArcAction
 from core.preview import ConversionPreview, build_yaskawa_preview
 from core.code_preview import TargetCodePreview, build_target_code_preview
 
@@ -72,17 +77,19 @@ class ConversionResult:
 
     @property
     def success(self) -> bool:
-        return len(self.errors) == 0
+        return not self.is_preview and not self.errors
 
     def report(self) -> str:
         """產生人類可讀的轉換報告"""
         if self.source_brand == self.target_brand:
             return "無修改"
+        comments = sum(r.ir_action_type == "CommentAction" for r in self.records)
         lines = [
             f"轉換報告：{self.source_brand} → {self.target_brand}",
             "=" * 50,
-            f"總動作數：{len(self.records)}",
-            f"成功：{sum(1 for r in self.records if r.status == 'ok')}",
+            f"總動作數：{len(self.records) - comments}",
+            f"保留註解：{comments}",
+            f"成功：{sum(r.status == 'ok' and r.ir_action_type != 'CommentAction' for r in self.records)}",
             f"警告：{len(self.warnings)}",
             f"錯誤：{len(self.errors)}",
             "=" * 50,
@@ -119,15 +126,20 @@ class Converter:
         return build_yaskawa_preview(program, target.name)
 
     def code_preview(self, script: str, source_brand: str, target_brand: str,
-                     program_name: str = "MAIN", *, source_v_unit=None, target_v_unit=None) -> TargetCodePreview:
+                     program_name: str = "MAIN", *, source_v_unit=None, target_v_unit=None, dat_text=None, io_map=None,
+                     reference_program: IRProgram | None = None, abb_speeddata=None) -> TargetCodePreview:
         source, target = self.registry.get(source_brand), self.registry.get(target_brand)
         if source is None or target is None:
             raise ValueError("尚未支援的來源或目標品牌")
         if source.name == target.name:
             return TargetCodePreview(source.name, target.name, script, (), (), (), unchanged=True)
         options = {"source_v_unit": source_v_unit} if source.name == "YASKAWA" else {}
+        if source.name == "KUKA" and dat_text is not None:
+            options["dat_text"] = dat_text
         program = source.parser.parse(script, program_name, **options)
-        return build_target_code_preview(program, target.name, target_v_unit=target_v_unit)
+        return build_target_code_preview(program, target.name, target_v_unit=target_v_unit,
+                                         io_map=io_map, reference_program=reference_program,
+                                         abb_speeddata=abb_speeddata)
 
     def convert(
         self,
@@ -135,7 +147,7 @@ class Converter:
         source_brand: str,
         target_brand: str,
         program_name: str = "MAIN",
-        *, source_v_unit=None,
+        *, source_v_unit=None, dat_text=None, abb_speeddata=None,
     ) -> ConversionResult:
         """執行完整的轉換流程"""
         # 取得品牌
@@ -152,8 +164,14 @@ class Converter:
 
         # Step 1: Parse → IR
         options = {"source_v_unit": source_v_unit} if src.name == "YASKAWA" else {}
+        if src.name == "KUKA" and dat_text is not None:
+            options["dat_text"] = dat_text
         ir_program = src.parser.parse(script, program_name, **options)
         ir_program.source_brand = source_brand.upper()
+        guard_timed_waits(ir_program, tgt.name)
+        arcs = [arc_note(a) for a in ir_program.actions if isinstance(a, ArcAction)]
+        if arcs:
+            raise ValueError("Conversion blocked. No target code generated.\n" + "\n".join(arcs))
 
         # Native source metadata is not a list of target parameters to allow.
         # Even a complete source pose needs reviewed target mappings before emit.
@@ -164,6 +182,16 @@ class Converter:
 
         blockers = []
         for action in ir_program.actions:
+            if (src.name in {"ABB", "KUKA", "FANUC", "YASKAWA"}
+                    and tgt.name in {"ABB", "KUKA", "FANUC", "YASKAWA"}
+                    and isinstance(action, (SetIOAction, WaitIOAction))):
+                unsupported = f"YASKAWA output does not support {type(action).__name__}. " if tgt.name == "YASKAWA" else ""
+                blockers.append(f"L{action.source_line} {action.source_text}；{unsupported}"
+                                f"缺少 {src.name} → {tgt.name} 正式 I/O 對照與工作站接線核對")
+            if src.name == "KUKA" and isinstance(action, RawAction):
+                issue = ir_program.metadata.get(f"kuka_error:{action.source_line}")
+                if issue:
+                    blockers.append(f"L{action.source_line} {action.source_text}；{issue}")
             if isinstance(action, (SetNamedDigitalOutputAction, WaitNamedDigitalInputAction)):
                 direction = "輸出" if isinstance(action, SetNamedDigitalOutputAction) else "輸入"
                 blockers.append(
@@ -178,7 +206,10 @@ class Converter:
                 )
             if isinstance(action, MoveAction):
                 if src.name == "KUKA":
-                    blockers.append(f"L{action.source_line} 已解析 KUKA 運動 {action.target.name}；缺少 .DAT 教點、目標教點／映射、工具／座標系、姿態、速度與過渡策略。")
+                    reference = ir_program.metadata.get(f"kuka_ref:{action.source_line}")
+                    point_info = (f"{reference}；{action.source_context.speed_text}；缺少"
+                                  if reference else "缺少 .DAT 教點、")
+                    blockers.append(f"L{action.source_line} 已解析 KUKA 運動 {action.target.name}；{point_info}目標教點／映射、工具／座標系、姿態、速度與過渡策略。")
                 if action.source_context is not None and action.source_context.brand == "ABB":
                     blockers.append(f"L{action.source_line} ABB motion requires explicit target teaching, tool/frame, configuration, speed and path mappings")
                 for key, value in action.source_motion_params.items():
@@ -188,13 +219,32 @@ class Converter:
         if blockers:
             raise ValueError("Conversion blocked. No target code generated.\n" + "\n".join(blockers))
 
+        slot_selection = any(isinstance(a, (SetToolAction,SetBaseAction)) for a in ir_program.actions)
+        fanuc_motion = src.name=="FANUC" and (
+            any(isinstance(a, MoveAction) for a in ir_program.actions)
+            or any(e.kind in {"write","unknown"} for e in ir_program.frame_events))
+        if (src.name in {"FANUC","KUKA"} and tgt.name in {"FANUC","ABB","KUKA","YASKAWA"}
+                and (slot_selection or fanuc_motion)):
+            # Native emitters require a resolved target termination. Keep source
+            # intent in the same review-only draft used by code_preview.
+            draft = build_target_code_preview(ir_program, tgt.name, abb_speeddata=abb_speeddata)
+            records = [ConversionRecord(i.operation.source_line, i.operation.source_text,
+                                        i.code or "", i.operation.kind,
+                                        "warning" if i.missing or not i.code else "ok",
+                                        "；".join((i.status, *i.missing)))
+                       for i in draft.instructions]
+            reasons = ["工具／工作座標待映射，不能正式匯出"]
+            reasons.extend(m.description for m in draft.missing if m.field=="TODO_TOOL_FRAME")
+            if any(isinstance(a, MoveAction) for a in ir_program.actions):
+                reasons.append("停止／逼近策略待映射，不能正式匯出")
+            return ConversionResult(src.name, tgt.name, script, draft.code, ir_program, records, reasons)
+
         self._convert_units(ir_program, src.definition, tgt.definition)
 
         # Step 3: IR → Emit
         target_script = tgt.emitter.emit(ir_program)
 
-        # This API has no .DAT or target taught-point input. KUKA motion output
-        # therefore remains a preview even when a speed token was converted.
+        # Unresolved KRL motions must remain previews even with a paired DAT.
         preview_reasons = []
         if src.name == "KUKA" and tgt.name == "FANUC":
             for action in ir_program.actions:
@@ -203,6 +253,9 @@ class Converter:
                     and action.raw_text.upper().split(maxsplit=1)[0] in {"PTP", "LIN", "CIRC"}
                 )
                 if is_motion:
+                    if "kuka_dat" in ir_program.metadata and isinstance(action, RawAction):
+                        preview_reasons.append(f"L{action.source_line} {action.warning}")
+                        continue
                     preview_reasons.append(
                         f"L{action.source_line} 缺少 .DAT 點位解析與 FANUC 目標教點；"
                         "目的點、工具、座標系和過渡尚未完整解析或核對。"
@@ -215,6 +268,11 @@ class Converter:
         if preview_reasons:
             target_lines = target_lines[1:]  # The preview banner is not an action.
         records = self._build_records(ir_program, target_lines, src, tgt)
+        # An emitter can preserve unconverted actions as diagnostic comments.
+        # Keep the reviewable output and the pre-emission blockers distinct.
+        incomplete = [f"L{r.source_line}" for r in records if r.status == "warning"]
+        if incomplete:
+            preview_reasons.append("未轉出動作，請核對逐行警告：" + "、".join(incomplete))
 
         return ConversionResult(
             source_brand=source_brand.upper(),
@@ -253,10 +311,13 @@ class Converter:
             else len(tgt.definition.get("file_header", "").splitlines())
         )
 
+        footer = tgt.definition.get("file_footer", "").splitlines()
+        body_end = len(target_lines) - len(footer) if footer and target_lines[-len(footer):] == footer else len(target_lines)
+        comment_prefix = tgt.definition.get("comment_prefix", "'")
         for i, action in enumerate(ir_program.actions):
             target_idx = i + header_lines
             target_text = (
-                target_lines[target_idx] if target_idx < len(target_lines) else ""
+                target_lines[target_idx] if target_idx < body_end else ""
             )
 
             rec = ConversionRecord(
@@ -270,6 +331,11 @@ class Converter:
             if isinstance(action, RawAction):
                 rec.status = "warning"
                 rec.explanation = action.warning
+            elif isinstance(action, (MoveAction, WaitTimeAction, SetIOAction, WaitIOAction)) and (
+                not target_text.strip() or target_text.lstrip().startswith(comment_prefix)
+            ):
+                rec.status = "warning"
+                rec.explanation += "；未產生有效目標指令"
 
             records.append(rec)
         return records

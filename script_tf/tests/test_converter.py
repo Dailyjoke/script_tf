@@ -40,6 +40,11 @@ DO[1]=OFF
 """
 
 
+# Keep the native conversion positive control independent of physical wiring.
+FANUC_MOTION = "\n".join(line for line in FANUC_SAMPLE.splitlines()
+                          if not line.startswith(("DO[", "WAIT DI[")))
+
+
 class TestBrandRegistry:
     def test_load_brands(self, registry: BrandRegistry):
         brands = registry.list_brands()
@@ -65,15 +70,19 @@ class TestBrandRegistry:
 
 class TestConverter:
     def test_fanuc_to_abb(self, converter: Converter):
-        result = converter.convert(FANUC_SAMPLE, "FANUC", "ABB", "TEST")
-        assert result.success
+        with pytest.raises(ValueError, match="I/O"):
+            converter.convert(FANUC_SAMPLE, "FANUC", "ABB", "TEST")
+        result = converter.convert(FANUC_MOTION, "FANUC", "ABB", "TEST")
+        assert result.is_preview and not result.success and ",fine," not in result.target_script
         assert result.target_brand == "ABB"
         assert "MoveAbsJ" in result.target_script or "MoveL" in result.target_script
         assert len(result.records) > 0
 
     def test_fanuc_to_kuka(self, converter: Converter):
-        result = converter.convert(FANUC_SAMPLE, "FANUC", "KUKA", "TEST")
-        assert result.success
+        with pytest.raises(ValueError, match="I/O"):
+            converter.convert(FANUC_SAMPLE, "FANUC", "KUKA", "TEST")
+        result = converter.convert(FANUC_MOTION, "FANUC", "KUKA", "TEST")
+        assert result.is_preview and not result.success and "C_DIS" not in result.target_script
         assert result.target_brand == "KUKA"
         assert len(result.records) > 0
 
@@ -82,7 +91,11 @@ class TestConverter:
             converter.convert(FANUC_SAMPLE, "FANUC", "NONEXIST")
 
     def test_report_generated(self, converter: Converter):
-        result = converter.convert(FANUC_SAMPLE, "FANUC", "ABB", "TEST")
+        with pytest.raises(ValueError) as exc:
+            converter.convert(FANUC_SAMPLE, "FANUC", "ABB", "TEST")
+        for line in ("L5 DO[1]=ON", "L6 WAIT DI[1]=ON", "L9 DO[1]=OFF"):
+            assert line in str(exc.value)
+        result = converter.convert(FANUC_MOTION, "FANUC", "ABB", "TEST")
         report = result.report()
         assert "轉換報告" in report
         assert "FANUC" in report

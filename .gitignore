@@ -1,0 +1,36 @@
+# Repository-wide exclusions
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.bundle
+*.pdf
+*.rdk
+*.robot
+*.stl
+*.step
+*.zip
+*.log
+*.tmp
+*.bak
+*.py[cod]
+__pycache__/
+.pytest_cache/
+.venv*/
+venv/
+.uv*/
+.cache/
+tmp/
+build/
+dist/
+node_modules/
+.DS_Store
+Thumbs.db
+/RoboDK_Test/
+/New Robot Project/
+/Robo-Programmer/
+/ScriptTF_原版/
+/webots_sim/
+/reference/*/

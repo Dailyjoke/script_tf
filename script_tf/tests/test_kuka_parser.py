@@ -64,7 +64,10 @@ def test_kuka_lin_single_conversion_and_unmapped_draft(registry, target, speed, 
     draft = converter.code_preview(source, "KUKA", target)
     joint, linear = draft.instructions
     assert joint.status == linear.status == "待映射"
-    assert "<速度>" in linear.code and "<點:XP2>" in linear.code
+    operand = f"v{expected:g}" if target == "ABB" else "<速度>"
+    assert operand in linear.code and "<點:XP2>" in linear.code
+    if target == "ABB":
+        assert f"MoveL <點:XP2>,{operand},<區域>,<工具>" in linear.code
     assert f"Vel={speed} m/s（來源線速度 {expected} mm/s）" in draft.report()
     assert "Vel=50 %" in draft.report()
     assert "來源線速度" not in " ".join(joint.missing)

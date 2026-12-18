@@ -1,0 +1,6 @@
+{
+  "FANUC": {"source": ["DO[1]", "DI[1]"], "target": [21, 22]},
+  "KUKA": {"source": ["$OUT[1]", "$IN[1]"], "target": [31, 32]},
+  "ABB": {"source": ["D_OUT_1", "D_IN_1"], "target": ["testGrip", "testClosed"]},
+  "YASKAWA": {"source": ["OT#(1)", "IN#(1)"], "target": [41, 42]}
+}

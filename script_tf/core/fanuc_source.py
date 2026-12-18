@@ -15,6 +15,7 @@ class NativePoint:
     kind: str
     values: tuple[float, ...]
     raw: str
+    line: int = 0
 
 def parse_positions(script):
     """Only unambiguous, complete, single GP1 points are in this release."""
@@ -29,6 +30,7 @@ def parse_positions(script):
             return points
     for match in re.finditer(r'P\[(\d+)(?::[^\]]*)?\]\s*\{(.*?)\}\s*;', section[1], re.S):
         key, raw = match[1], match[2]
+        line = script.count("\n", 0, section.start(1) + match.start(2)) + 1
         point = None
         groups = re.findall(r'GP(\d+)\s*:', raw)
         fields = re.findall(r'\b(J\d+|X|Y|Z|W|P|R)\s*=\s*(' + NUM + r')\s*(mm|deg)\b', raw)
@@ -39,9 +41,9 @@ def parse_positions(script):
         assignments = re.findall(r'\b(\w+)\s*=', raw)
         if groups == ['1'] and len(fields) == len(values) == len(assignments) == 6:
             if set(values) == cart and re.search(r"CONFIG\s*:\s*'[^']+'", raw) and all(units[k] == ('mm' if k in 'XYZ' else 'deg') for k in cart):
-                point = NativePoint('cartesian', tuple(values[k] for k in 'XYZWPR'), raw)
+                point = NativePoint('cartesian', tuple(values[k] for k in 'XYZWPR'), raw, line)
             elif set(values) == joint and all(units[k] == 'deg' for k in joint):
-                point = NativePoint('joint', tuple(values[f'J{i}'] for i in range(1, 7)), raw)
+                point = NativePoint('joint', tuple(values[f'J{i}'] for i in range(1, 7)), raw, line)
         # Duplicate definitions cannot select an arbitrary value.
         points[key] = None if key in points else point
     return points

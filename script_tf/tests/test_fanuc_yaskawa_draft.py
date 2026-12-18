@@ -43,7 +43,7 @@ def test_pick_place_is_a_non_deployable_job_with_ordered_intent():
     known = ui.assistant.converter.code_preview(
         (ROOT / 'examples/FANUC/fanuc_sample.ls').read_text(encoding='utf-8-sig'),
         'FANUC', 'YASKAWA', target_v_unit='mm/s')
-    assert 'V=500.0' in known.code and 'V=200.0 PL=0' in known.code
+    assert 'V=500.0' in known.code and 'V=200.0 PL=<待確認>' in known.code and 'PL=0' not in known.code
     assert 'VJ=<待確認>' in result.code and 'PL=<待確認>' in result.code
     assert all(marker in result.report() for marker in (
         'TODO_MISSING_POS','TODO_IO_MAPPING','TODO_CALIBRATION_DATA','TODO_SPEED_UNIT','TODO_APPROXIMATION'

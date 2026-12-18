@@ -43,10 +43,10 @@ def test_sample_cartesian_reset_and_joint_and_uninitialized_guards(monkeypatch):
     assert read == f'GETE D001 {work} (3)'
     assert add == 'ADD D001 50000'
     assert write == f'SETE {work} (3) D001'
-    assert motion == f'MOVL {work} V=<速度> PL=0'
+    assert motion == f'MOVL {work} V=<速度> PL=<待確認>'
     assert '速度單位待確認' in report
     known = ui.assistant.converter.code_preview(SAMPLE, 'FANUC', 'YASKAWA', target_v_unit='mm/s')
-    assert f'MOVL {work} V=200.0 PL=0' in candidates(known.code)
+    assert f'MOVL {work} V=200.0 PL=<待確認>' in candidates(known.code)
     assert all(tag in report for tag in ('TODO_RCONF', 'TODO_CALIBRATION_DATA', 'TODO_PULSE_CONVERSION', 'TODO_MISSING_PR'))
     for line, tag in [(9, 'TODO_PULSE_CONVERSION'), (10, 'TODO_PULSE_CONVERSION'),
                       (11, 'TODO_PULSE_CONVERSION'), (13, 'TODO_MISSING_PR'), (14, 'TODO_MISSING_PR')]:

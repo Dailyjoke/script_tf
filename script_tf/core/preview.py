@@ -1,7 +1,12 @@
 """Source-only conversion preview. Never calls emitters or generates native code."""
 from dataclasses import dataclass
+import json
+from core.ir import SetIOAction, WaitIOAction
+from core.wait_timeout import guard_timed_waits
+from core.arc import arc_note
+from core.ir import ArcAction
 
-from core.ir import CommentAction, IRProgram, MotionType, MoveAction, SourceMotionContext, WaitTimeAction
+from core.ir import CommentAction, IRProgram, MotionType, MoveAction, RawAction, SourceMotionContext, WaitTimeAction
 
 
 def format_source_lines(lines: tuple[int, ...]) -> str:
@@ -47,7 +52,7 @@ class ConversionPreview:
         )
 
     def report(self) -> str:
-        moves = sum(step.command in {"MOVJ", "MOVL"} for step in self.steps)
+        moves = sum(step.command in {"MOVJ", "MOVL", "MOVC"} for step in self.steps)
         waits = sum(step.command == "TIMER" for step in self.steps)
         status = ("狀態：原生轉換已阻擋；此處僅為來源動作預覽，不是目標程式，不能匯出。"
                   if self.missing else "狀態：僅預覽來源動作；未執行原生轉換，不能匯出。")
@@ -56,11 +61,15 @@ class ConversionPreview:
         for step in self.steps:
             if step.command == "TIMER":
                 lines.append(f"L{step.source_line} {step.source_text.strip()} → 等待 {step.duration_ms:g} ms")
+            elif step.command in {"DOUT", "WAIT IN#", "MOVC"}:
+                lines.append(f"L{step.source_line} {step.source_text.strip()}")
+            elif step.command == "unsupported":
+                lines.append(f"L{step.source_line} {step.source_text.strip()} → 未支援")
             else:
                 native = step.source_context
                 info = (
                     f"來源速度 {native.speed_text}；來源 {native.coordinate_system}/{native.representation}；"
-                    f"TOOL {native.tool}；RCONF {native.configuration}；BLEND 未知（未指定）"
+                    f"TOOL {native.tool}；RCONF {native.configuration}；BLEND {native.blend or '未知（未指定）'}"
                     if native is not None else "來源運動資訊缺失，不能推定"
                 )
                 lines.append(f"L{step.source_line} {step.command} {step.point}；{info}")
@@ -72,8 +81,10 @@ class ConversionPreview:
 
 
 def build_yaskawa_preview(program: IRProgram, target_brand: str) -> ConversionPreview:
+    guard_timed_waits(program, target_brand)
     steps = []
     comments = []
+    points = json.loads(program.metadata.get("yaskawa.points", "{}"))
     missing: dict[tuple[str, str], list[int]] = {}
 
     def require(field, description, line):
@@ -82,8 +93,18 @@ def build_yaskawa_preview(program: IRProgram, target_brand: str) -> ConversionPr
     for action in program.actions:
         if isinstance(action, CommentAction):
             comments.append((action.source_line, action.text))
+        elif isinstance(action, (SetIOAction, WaitIOAction)):
+            output = isinstance(action, SetIOAction)
+            steps.append(PreviewStep(action.source_line, action.source_text, "DOUT" if output else "WAIT IN#"))
+            require("io", f"I/O {action.source_signal} 缺少 {target_brand} 實體接線對照", action.source_line)
+        elif isinstance(action, RawAction):
+            steps.append(PreviewStep(action.source_line, action.source_text, "unsupported"))
+            require("source_write", f"{action.source_text.strip()}；{action.warning}", action.source_line)
         elif isinstance(action, WaitTimeAction):
             steps.append(PreviewStep(action.source_line, action.source_text, "TIMER", duration_ms=action.duration))
+        elif isinstance(action, ArcAction):
+            steps.append(PreviewStep(action.source_line,action.source_text,"MOVC",action.target.name,action.source_context))
+            require("arc",arc_note(action),action.source_line)
         elif isinstance(action, MoveAction):
             command = "MOVJ" if action.motion_type == MotionType.JOINT else "MOVL"
             native = action.source_context
@@ -95,9 +116,16 @@ def build_yaskawa_preview(program: IRProgram, target_brand: str) -> ConversionPr
                 require("source_context", "來源運動資訊：缺少原生工具、座標系、姿態與速度資訊", line)
                 continue
             require("tool", f"工具映射：來源 TOOL {native.tool}；缺少 {target_brand} 工具對照與校正設定", line)
+            point = points.get(action.target.name)
+            if point:
+                origin = f"來源點 L{point['source_line']} {point['source_text'].strip()}"
+                if native.representation == "PULSE":
+                    require("pulse", origin + "；脈波未校正，不推算角度或直角座標", line)
+                elif len(native.configuration.split(",")) == 8:
+                    require("short_rconf", origin + "；RCONF 僅 8 欄，未補齊，須核對控制器格式", line)
             require("frame", f"座標系映射：來源 {native.coordinate_system}/{native.representation}，FRAME {native.frame}，GROUP {native.group}；缺少目標座標系對照", line)
             require("configuration", f"姿態設定：來源 RCONF {native.configuration}；缺少目標姿態設定／逆解分支對照", line)
-            require("blend", "路徑銜接策略：來源 BLEND 未知（未指定）；缺少經確認的停點／過渡策略", line)
+            require("blend", f"路徑銜接策略：來源 BLEND {native.blend or '未知（未指定）'}；缺少經確認的停點／過渡策略", line)
             if command == "MOVJ":
                 speed_kind = "VJ 百分比"
             elif action.velocity is None or not program.metadata.get("yaskawa.v_unit"):

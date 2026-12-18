@@ -146,8 +146,23 @@ def _v_selector(side, brand):
     return choice
 
 
+def _kuka_files(source, original, dat_path, dat_text):
+    """Locate headings for display only. Module matching belongs to the parser."""
+    def location(kind, text, keyword):
+        line = next((i for i, s in enumerate(text.splitlines(), 1)
+                     if re.match(rf"\s*{keyword}\b", s.lstrip("\ufeff"), re.I)), None)
+        return f"{kind} L{line}" if line else kind
+
+    name = original["name"] if original else "貼上文字"
+    if original and _display_text(source) != _display_text(original["text"]):
+        name += "（已修改）"
+    main = f"{location('SRC', source, 'DEF')} · {name}"
+    side = f"{location('DAT', dat_text, 'DEFDAT')} · {dat_path.name}" if dat_path else "DAT · 未提供"
+    return f"{main}\n{side}\n\n"
+
+
 def do_convert(source_script: str, source_brand: str, target_brand: str, original_file=None,
-               source_v_unit=None, target_v_unit=None):
+               source_v_unit=None, target_v_unit=None, dat_file=None):
     global _last_action, _preview_active, _export_snapshot, _original_download, _document, _template_approval
     # A blocked preview must not retain an earlier convertible/AI-editable job.
     assistant.current_result = None
@@ -159,6 +174,14 @@ def do_convert(source_script: str, source_brand: str, target_brand: str, origina
     _template_approval = None
     if not source_brand or not target_brand:
         return "", "請選擇來源和目標品牌。", "⚠ 品牌未選擇"
+    header = ""
+    dat_text = None
+    if source_brand.upper() == "KUKA" and dat_file:
+        path = Path(dat_file) if isinstance(dat_file, (str, Path)) else Path(dat_file.name)
+        dat_text = load_file(str(path))
+        header = _kuka_files(source_script, original_file, path, dat_text)
+        if path.suffix.lower() != ".dat" or dat_text.startswith("[讀取錯誤]"):
+            return "", header + "請上傳可讀取的 .dat 檔案。", "❌ DAT 讀取失敗"
     if source_brand.upper() == target_brand.upper():
         _export_snapshot = (source_script, target_brand.upper())
         # Textareas can normalize CRLF to LF. Compare their display values,
@@ -166,28 +189,38 @@ def do_convert(source_script: str, source_brand: str, target_brand: str, origina
         normalize = lambda text: text.replace('\r\n', '\n').replace('\r', '\n')
         if original_file and normalize(source_script) == normalize(original_file["text"]):
             _original_download = (original_file["bytes"], original_file["name"])
-        return _publish(source_script, "無修改", "無修改", target_brand, DocumentMode.ORIGINAL, _original_download)
+        return _publish(source_script, header + "無修改", "無修改", target_brand, DocumentMode.ORIGINAL, _original_download)
     if not source_script.strip():
         return "", "請先輸入或上傳來源劇本。", "⏳ 等待輸入..."
-    units = {}
+    options = {}
+    if dat_text is not None:
+        options["dat_text"] = dat_text
+    elif source_brand.upper() == "KUKA" and original_file:
+        header = _kuka_files(source_script, original_file, None, "")
     if source_brand.upper() == "YASKAWA" and source_v_unit != V_UNKNOWN:
-        units["source_v_unit"] = source_v_unit
+        options["source_v_unit"] = source_v_unit
     if target_brand.upper() == "YASKAWA" and target_v_unit != V_UNKNOWN:
-        units["target_v_unit"] = target_v_unit
+        options["target_v_unit"] = target_v_unit
+    draft = None
     try:
-        draft = assistant.converter.code_preview(source_script, source_brand, target_brand, **units)
-        if draft.missing or any(item.status != "已轉換" for item in draft.instructions):
+        draft = assistant.converter.code_preview(source_script, source_brand, target_brand, **options)
+        incomplete = bool(draft.missing) or any(item.status != "已轉換" for item in draft.instructions)
+        if incomplete and dat_text is None:
             _preview_active = True
-            return _publish(draft.code, draft.report(), draft.label, target_brand, DocumentMode.DRAFT, preview=draft)
-        result = assistant.load_script(
-            source_script, source_brand, target_brand, "MAIN"
-        )
+            return _publish(draft.code, header + draft.report(), draft.label, target_brand, DocumentMode.DRAFT, preview=draft)
+        if dat_text is not None:
+            result = assistant.converter.convert(source_script, source_brand, target_brand, dat_text=dat_text)
+        else:
+            result = assistant.load_script(source_script, source_brand, target_brand, "MAIN")
         issues = tuple(f'L{r.source_line} {r.status}: {r.explanation}' for r in result.records if r.status != 'ok') + tuple(result.preview_reasons)
-        if not result.success or result.is_preview:
+        if incomplete or not result.success or result.is_preview:
             assistant.current_result = None
             _preview_active = True
-            return _publish(draft.code, draft.report(), draft.label, target_brand, DocumentMode.DRAFT, preview=draft, issues=issues)
-        report = result.report()
+            return _publish(draft.code, header + draft.report(), draft.label, target_brand, DocumentMode.DRAFT, preview=draft, issues=issues)
+        if dat_text is not None:
+            assistant.current_result = result
+            assistant.history = []
+        report = header + result.report()
         warnings = len(result.warnings)
         total = len(result.records)
         ok = sum(1 for r in result.records if r.status == "ok")
@@ -197,12 +230,11 @@ def do_convert(source_script: str, source_brand: str, target_brand: str, origina
         _export_snapshot = (result.target_script, target_brand.upper())
         return _publish(result.target_script, report, status, target_brand, DocumentMode.VERIFIED, preview=draft, issues=issues)
     except ValueError as e:
-        try:
-            draft = assistant.converter.code_preview(source_script, source_brand, target_brand, **units)
-        except ValueError as unavailable:
-            return "", f"轉換錯誤：{e}\n程式碼預覽不可用：{unavailable}", "❌ 錯誤：程式碼預覽未支援或來源語法無法解析。"
+        if draft is None:
+            return "", header + f"轉換錯誤：{e}\n程式碼預覽不可用：{e}", "❌ 錯誤：程式碼預覽未支援或來源語法無法解析。"
         _preview_active = True
-        return _publish(draft.code, draft.report(), draft.label, target_brand, DocumentMode.DRAFT, preview=draft)
+        return _publish(draft.code, header + draft.report(), draft.label, target_brand, DocumentMode.DRAFT,
+                        preview=draft, issues=(str(e),) if dat_text is not None else ())
     except Exception as e:
         return "", f"轉換錯誤：{e}", f"❌ 錯誤: {e}"
 
@@ -230,9 +262,9 @@ def upload_for_workspace(file):
 
 
 def convert_for_ui(source_script: str, source_brand: str, target_brand: str, original_file=None,
-                   source_v_unit=None, target_v_unit=None):
+                   source_v_unit=None, target_v_unit=None, dat_file=None):
     output, report, status = do_convert(source_script, source_brand, target_brand, original_file,
-                                        source_v_unit, target_v_unit)
+                                        source_v_unit, target_v_unit, dat_file)
     return (gr.update(value=output, label=status if _preview_active else "轉換結果"), report, status,
             gr.update(value=None, visible=False),
             *download_controls())
@@ -254,6 +286,26 @@ def clear_conversion():
 
 def reset_workspace():
     return (*clear_conversion(), None, V_UNKNOWN, V_UNKNOWN)
+
+
+def invalidate_dat():
+    return (*clear_conversion(), None, _download_update(None))
+
+
+def bind_dat(file, source, brand, target):
+    # Session-local snapshot. A delayed reset must never pair an old DAT
+    # with new editor text, even if the DEF name happens to be unchanged.
+    binding = (str(file), _display_text(source or ""), target) if file and brand == "KUKA" else None
+    return (*invalidate_dat(), binding)
+
+
+def convert_workspace(source, brand, target, original, source_unit, target_unit, file, binding):
+    if brand == "KUKA" and file and binding != (str(file), _display_text(source or ""), target):
+        clear_conversion()
+        message = "來源或品牌已變更，請重新上傳 DAT 或清除附屬檔。"
+        return (gr.update(value="", label="轉換結果"), message, message,
+                _download_update(None), *download_controls())
+    return convert_for_ui(source, brand, target, original, source_unit, target_unit, file)
 
 
 def invalidate_v_unit():
@@ -502,7 +554,7 @@ def check_target_for_ui(code, brand):
     elif is_original:
         status = '同品牌原文檢查完成（僅供檢視）'
     else:
-        status = '初步檢查完成（非品牌編譯驗證）' 
+        status = '初步檢查完成（非品牌編譯驗證）'
     return (report, status, gr.update(selected='report'), checked_revision,
             gr.update(interactive=checked_revision is not None), _download_update(None))
 
@@ -1172,6 +1224,13 @@ def build_ui() -> gr.Blocks:
                         scale=3, elem_classes=["source-upload"],
                     )
                 source_v_unit = _v_selector("來源", source_brand)
+                with gr.Group(visible=source_brand.value == "KUKA") as dat_group:
+                    dat_file = gr.File(
+                        label="KUKA 附屬檔 DAT（選填）", file_types=[".dat"],
+                        height=108, elem_classes=["source-upload"], interactive=True,
+                    )
+                source_brand.change(lambda brand: gr.update(visible=brand == "KUKA"),
+                                    source_brand, dat_group, queue=False)
                 source_script = VerbatimCode(
                     label="劇本內容", lines=24,
                     language=None, show_line_numbers=True,
@@ -1269,8 +1328,8 @@ def build_ui() -> gr.Blocks:
                     with gr.Tab("使用說明", id="help"):
                         gr.Markdown("""
 **轉換操作：**
-1. 左欄上傳或貼入來源劇本
-2. 選擇來源品牌和目標品牌
+1. 左欄上傳或貼入來源劇本。KUKA 請先上傳主檔 SRC。
+2. 選擇來源品牌和目標品牌。KUKA 可再上傳同一模組的 DAT。換檔、換品牌或修改來源後須重選 DAT。同品牌下載保留主檔原始位元組。
 3. 點擊「轉換」按鈕；「檢查」可對中欄做初步文字檢查，結果在轉換報告；未發現問題才開放匯出初步程式。中欄編修或重新轉換後需再檢查。
 
 **對話編修（不需要 Ollama）：**
@@ -1316,15 +1375,17 @@ I/O 插入請使用目前目標品牌的訊號：FANUC DI[1]／DO[2]、KUKA $IN[
         # 事件綁定
         # ══════════════════════
         original_file = gr.State(None)
+        dat_binding = gr.State(None)
         checked_revision = gr.State(None)
         convert_event = convert_btn.click(
-            fn=convert_for_ui,
-            inputs=[source_script, source_brand, target_brand, original_file, source_v_unit, target_v_unit],
+            fn=convert_workspace,
+            inputs=[source_script, source_brand, target_brand, original_file, source_v_unit, target_v_unit,
+                    dat_file, dat_binding],
             outputs=[target_script, report_box, status_bar, export_file, original_btn, draft_btn, export_btn],
         )
-        check_btn.click(
+        check_event = check_btn.click(
             fn=check_target_with_diagnostics, inputs=[target_script, target_brand],
-            outputs=[report_box, status_bar, assistant_tabs, checked_revision, export_btn, export_file], queue=False,
+            outputs=[report_box, status_bar, assistant_tabs, checked_revision, export_btn, export_file],
         )
         chat_event = send_btn.click(
             fn=versioned_chat, inputs=[chat_input, chatbot, target_script, target_brand, version,
@@ -1363,16 +1424,21 @@ I/O 插入請使用目前目標品牌的訊號：FANUC DI[1]／DO[2]、KUKA $IN[
                             outputs=[target_script, report_box, status_bar, original_btn, draft_btn, export_btn,
                                      export_file, confirm_group, action_desc, checked_revision, target_v_unit],
                             cancels=[export_event, original_event, draft_event, apply_event], queue=False)
-        stale_events = [convert_event, export_event, original_event, draft_event, chat_event, submit_event, apply_event]
+        stale_events = [convert_event, check_event, export_event, original_event, draft_event, chat_event, submit_event, apply_event]
         cleared = [target_script, report_box, status_bar, export_file, original_btn, draft_btn,
                    export_btn, confirm_group, action_desc, checked_revision]
         reset_outputs = [*cleared, source_v_unit, target_v_unit]
-        file_upload.change(fn=upload_for_workspace, inputs=[file_upload],
-                           outputs=[source_script, source_brand, original_file, *reset_outputs],
+        unpaired = [*reset_outputs, dat_file, dat_binding]
+        file_upload.change(fn=lambda file: (*upload_for_workspace(file), None, None), inputs=[file_upload],
+                           outputs=[source_script, source_brand, original_file, *unpaired],
                            cancels=stale_events, queue=False)
-        for control in (source_brand, target_brand, source_script):
-            control.change(fn=reset_workspace, inputs=[],
-                           outputs=reset_outputs, cancels=stale_events, queue=False)
+        for event in (source_brand.change, target_brand.change, source_script.input):
+            event(fn=lambda: (*reset_workspace(), None, None, _download_update(None)), inputs=[],
+                  outputs=[*unpaired, original_link], cancels=stale_events, queue=False)
+        dat_file.upload(fn=bind_dat, inputs=[dat_file, source_script, source_brand, target_brand],
+                        outputs=[*cleared, original_link, dat_binding], cancels=stale_events, queue=False)
+        dat_file.clear(fn=lambda: (*invalidate_dat(), None), inputs=[],
+                       outputs=[*cleared, original_link, dat_binding], cancels=stale_events, queue=False)
         # Only direct user selections invalidate a draft. Programmatic resets
         # on upload/brand changes already clear the document in the same event.
         for unit in (source_v_unit, target_v_unit):

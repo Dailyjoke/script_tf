@@ -8,6 +8,7 @@ from core.fanuc_pr_analysis import analyze_pr, pr_type
 from core.fanuc_source import NUM, classify_instruction, parse_positions, source_rows
 from core.ir import UnsupportedOffsetAction
 from core.preview import MissingMapping
+from core.io_draft import resolve_io
 from core.yaskawa_speed import target_note, target_v, validate_v_unit
 
 
@@ -73,7 +74,7 @@ def _pr_commands(parsed_kind, parts, state, points, work, bases, target_v_unit):
     if parsed_kind == 'move':
         motion, _, _, speed, _, blend, _, _ = parts
         velocity = 'VJ=<待確認>' if motion == 'J' else f'V={target_v(speed, target_v_unit)}'
-        termination = 'PL=0' if blend == 'FINE' else 'PL=<待確認>'
+        termination = 'PL=<待確認>'
         return (f'{"MOVJ" if motion == "J" else "MOVL"} {register} {velocity} {termination}',), None
     _, component, rhs = parts
     if component != '3':
@@ -93,7 +94,7 @@ def _pr_commands(parsed_kind, parts, state, points, work, bases, target_v_unit):
     return (f'GETE D001 {register} (3)', f'ADD D001 {scaled.numerator}', f'SETE {register} (3) D001'), None
 
 
-def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
+def build_fanuc_yaskawa_draft(program, *, target_v_unit=None, io_map=None, circles=None):
     validate_v_unit(target_v_unit)
     script = program.metadata['fanuc_source']
     rows, attrs = source_rows(script)
@@ -129,6 +130,14 @@ def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
         return reason
 
     for index, (line, raw, text) in enumerate(rows):
+        if circles and line in circles:
+            if item := circles[line]:
+                instructions.append(item)
+                ops.append(item.operation)
+                body.extend(item.code.splitlines())
+                for reason in item.missing:
+                    require("TODO_ARC", reason, line)
+            continue
         if text.startswith('!'):
             body.append("' " + text[1:].strip())
             continue
@@ -172,8 +181,7 @@ def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
                             gap('TODO_SPEED_VJ', f'來源 {speed}%；不推定跨機型速度百分比等價')
                         else:
                             gap('TODO_SPEED_UNIT', f'來源 {speed} mm/s；{target_note(target_v_unit)}')
-                        if blend != 'FINE':
-                            gap('TODO_APPROXIMATION', f'來源 {blend}；不換算為固定 PL')
+                        gap('TODO_APPROXIMATION', f'來源 {blend}；PL 待映射，不換算為固定 PL')
                     candidate = '\n'.join("' " + cmd for cmd in commands)
         elif kind == 'move':
             motion, ref, key, speed, unit, blend, _, _ = parts
@@ -200,11 +208,8 @@ def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
                 else:
                     velocity = 'VJ=<待確認>'
                     gap('TODO_SPEED_VJ', f'來源 {speed}%；不推定跨機型速度百分比等價')
-                if blend == 'FINE':
-                    termination = 'PL=0'
-                else:
-                    termination = 'PL=<待確認>'
-                    gap('TODO_APPROXIMATION', f'來源 {blend}；不換算為固定 PL')
+                termination = 'PL=<待確認>'
+                gap('TODO_APPROXIMATION', f'來源 {blend}；PL 待映射，不換算為固定 PL')
                 candidate = f"' {target} {refs[key]} {velocity} {termination} | 來源 {point} {speed}{'%' if motion == 'J' else 'mm/sec'} {blend}"
         elif kind == 'context':
             is_tool = parts[0] == 'UTOOL_NUM'
@@ -222,11 +227,13 @@ def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
             output = parts[0] == 'DO'
             op_kind, target = ('set_output', 'DOUT') if output else ('wait_input', 'WAIT IN#')
             signal, state = f"{'DO' if output else 'DI'}[{parts[1]}]", parts[2] == 'ON'
-            gap('TODO_IO_MAPPING', f'{signal} 缺工作站 CIO 對照；保留 {parts[2]} 意圖')
+            address, issue = resolve_io(io_map, 'FANUC', 'YASKAWA', signal, output)
+            port = address or f'<{signal}映射>'
+            gap('TODO_IO_VALIDATION' if address else 'TODO_IO_MAPPING', f'{signal} {issue}；保留 {parts[2]} 意圖')
             if output:
-                candidate = f"' DOUT OT#(<{signal}映射>) {parts[2]}"
+                candidate = f"' DOUT OT#({port}) {parts[2]}"
             else:
-                candidate = f"' WAIT IN#(<{signal}映射>)={parts[2]}"
+                candidate = f"' WAIT IN#({port})={parts[2]}"
         elif kind in {'jump', 'if_jump', 'label', 'register'}:
             gap('TODO_UNSUPPORTED_CONTROL_FLOW', 'v1.0 不轉換 JMP/LBL 或相關暫存器邏輯')
         else:
@@ -237,7 +244,8 @@ def build_fanuc_yaskawa_draft(program, *, target_v_unit=None):
             body.append(f"' L{line} {markers} | {raw.strip()}")
         if candidate:
             body.append(candidate)
-        op = DraftOperation(op_kind, line, raw, source_point=point, source_signal=signal, value=state, duration_ms=duration)
+        op = DraftOperation(op_kind, line, raw, source_point=point, source_signal=signal, value=state, duration_ms=duration,
+                            target_signal=address if kind == 'io' else None)
         ops.append(op)
         instructions.append(InstructionPreview(op, target, tuple(reasons), candidate))
 
